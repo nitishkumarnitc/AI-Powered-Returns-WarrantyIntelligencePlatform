@@ -4,6 +4,14 @@
 
 ---
 
+docker compose build
+docker compose up
+
+UI → http://localhost:8501
+
+API → http://localhost:8000/docs
+
+
 ## Section A — Problem Framing & Solution Design
 
 ---

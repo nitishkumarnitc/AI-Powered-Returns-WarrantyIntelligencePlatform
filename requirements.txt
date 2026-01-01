@@ -61,3 +61,5 @@ loguru>=0.7,<0.8
 # Testing
 # =========================
 pytest>=8.2,<8.4
+
+cryptography

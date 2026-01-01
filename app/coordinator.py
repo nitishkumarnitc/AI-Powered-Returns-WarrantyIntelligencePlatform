@@ -5,6 +5,8 @@ from app.router import classify_intent
 from app.agents.retrieval_agent import RetrievalAgent
 from app.agents.report_agent import ReportAgent
 from app.agents.forecasting_agent import ForecastingAgent
+from app.utils.audit import log_audit_event
+from app.utils.tracing import ExecutionTracer
 
 
 class AgentState(dict):
@@ -28,6 +30,7 @@ class Coordinator:
         self.forecasting_agent = ForecastingAgent()
 
         self.graph = self._build_graph()
+        self.tracer = ExecutionTracer()
 
     def _build_graph(self):
         graph = StateGraph(AgentState)
@@ -72,17 +75,46 @@ class Coordinator:
     # ====================
 
     def _route_intent(self, state: AgentState) -> Dict:
+        self.tracer.trace("route", state)
         intent = classify_intent(state["prompt"])
+        log_audit_event(
+            request_id=state["request_id"],
+            actor="user",
+            component="coordinator",
+            action="intent_classified",
+            metadata={"intent": intent},
+        )
         return {"intent": intent}
 
     def _handle_retrieval(self, state: AgentState) -> Dict:
+        self.tracer.trace("retrieval", state)
+        log_audit_event(
+            request_id=state["request_id"],
+            actor="system",
+            component="retrieval_agent",
+            action="handle",
+        )
         result = self.retrieval_agent.handle(state["prompt"])
         return {"response": result}
 
     def _handle_report(self, state: AgentState) -> Dict:
+        self.tracer.trace("report", state)
+        log_audit_event(
+            request_id=state["request_id"],
+            actor="system",
+            component="report_agent",
+            action="handle",
+        )
         result = self.report_agent.handle(state["prompt"])
         return {"response": result}
 
     def _handle_forecast(self, state: AgentState) -> Dict:
+        self.tracer.trace("forecast", state)
+        log_audit_event(
+            request_id=state["request_id"],
+            actor="system",
+            component="forecasting_agent",
+            action="handle",
+        )
         result = self.forecasting_agent.handle(state["prompt"])
         return {"response": result}
