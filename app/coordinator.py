@@ -14,6 +14,7 @@ class AgentState(dict):
     Shared state passed between LangGraph nodes.
     """
     prompt: str
+    request_id: str
     intent: Optional[str]
     response: Optional[str]
 
@@ -25,6 +26,8 @@ class Coordinator:
     """
 
     def __init__(self):
+        print("Initializing Coordinator...")
+        self.tracer = ExecutionTracer()
         self.retrieval_agent = RetrievalAgent()
         self.report_agent = ReportAgent()
         self.forecasting_agent = ForecastingAgent()
@@ -53,7 +56,7 @@ class Coordinator:
         # --------------------
         graph.add_conditional_edges(
             "route",
-            lambda state: state["intent"],
+            lambda state: state.get("intent", "read"),
             {
                 "write": "retrieval",
                 "read": "report",
@@ -75,16 +78,24 @@ class Coordinator:
     # ====================
 
     def _route_intent(self, state: AgentState) -> Dict:
-        self.tracer.trace("route", state)
         intent = classify_intent(state["prompt"])
+
+        new_state = {
+            **state,
+            "intent": intent,
+        }
+
+        self.tracer.trace("route", new_state)
+
         log_audit_event(
-            request_id=state["request_id"],
+            request_id=new_state["request_id"],
             actor="user",
             component="coordinator",
             action="intent_classified",
-            metadata={"intent": intent},
+            details={"intent": intent}
         )
-        return {"intent": intent}
+
+        return new_state
 
     def _handle_retrieval(self, state: AgentState) -> Dict:
         self.tracer.trace("retrieval", state)
@@ -95,7 +106,7 @@ class Coordinator:
             action="handle",
         )
         result = self.retrieval_agent.handle(state["prompt"])
-        return {"response": result}
+        return {**state,"response": result}
 
     def _handle_report(self, state: AgentState) -> Dict:
         self.tracer.trace("report", state)
@@ -106,7 +117,7 @@ class Coordinator:
             action="handle",
         )
         result = self.report_agent.handle(state["prompt"])
-        return {"response": result}
+        return {**state,"response": result}
 
     def _handle_forecast(self, state: AgentState) -> Dict:
         self.tracer.trace("forecast", state)
@@ -117,4 +128,4 @@ class Coordinator:
             action="handle",
         )
         result = self.forecasting_agent.handle(state["prompt"])
-        return {"response": result}
+        return {**state,"response": result}

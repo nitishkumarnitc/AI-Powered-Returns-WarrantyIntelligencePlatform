@@ -1,32 +1,38 @@
-version: "3.9"
-
 services:
   api:
-    build:
-      context: .
-      dockerfile: docker/api.Dockerfile
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
     volumes:
-      - ./db:/app/db
+      - ./data:/app/app/data
       - ./vectorstore:/app/vectorstore
-      - ./reports:/app/reports
-
-  worker:
-    build:
-      context: .
-      dockerfile: docker/worker.Dockerfile
-    volumes:
-      - ./db:/app/db
-      - ./vectorstore:/app/vectorstore
-    depends_on:
-      - api
+    environment:
+      - ENCRYPTION_KEY=MiOX5Y6-dWD-0r_uCyxTzG9vi1U0kuI9SoSHcQtWT0M=
 
   ui:
-    build:
-      context: .
-      dockerfile: docker/ui.Dockerfile
+    build: .
+    command: streamlit run app/ui/streamlit_app.py --server.port=8501 --server.address=0.0.0.0
     ports:
       - "8501:8501"
+    environment:
+      - API_BASE_URL=http://api:8000
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+
+  # 🔥 ONE-TIME JOB
+  rag-indexer:
+    build: .
+    command: python -m app.bootstrap.load_returns_from_csv
+    volumes:
+      - ./hf_cache:/root/.cache/huggingface
+      - ./data:/app/app/data
+      - ./vectorstore:/app/vectorstore
+    environment:
+      - ENCRYPTION_KEY=MiOX5Y6-dWD-0r_uCyxTzG9vi1U0kuI9SoSHcQtWT0M=

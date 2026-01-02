@@ -1,56 +1,70 @@
 # AI-Powered Returns & Warranty Intelligence Platform
 
-**End-to-End System Design + Agentic Implementation Plan**
+**End-to-End System Design + Agentic Implementation (Production-Aligned)**
 
 ---
 
+## Quick Start
+
+```bash
 docker compose build
-docker compose up
+docker compose up -d api ui
+```
 
-UI → http://localhost:8501
+* **UI** → [http://localhost:8501](http://localhost:8501)
+* **API Docs** → [http://localhost:8000/docs](http://localhost:8000/docs)
 
-API → http://localhost:8000/docs
+### One-time setup
 
+```bash
+# Create DB tables
+docker compose exec api python -m app.db.init_db
+
+# Load CSV + build FAISS index
+docker compose run --rm rag-indexer
+```
+
+---
 
 ## Section A — Problem Framing & Solution Design
 
 ---
 
-## 1. Product Requirements & Solution Scope
+## 1. Product Requirements & Scope
 
-### 1.1 Core Pain Points (Root Causes, Not Symptoms)
+### 1.1 Core Pain Points (Root Causes)
 
-| Area         | Root Cause                                                 |
-| ------------ | ---------------------------------------------------------- |
-| Data quality | Return reasons are free-text, multilingual, inconsistent   |
-| Operations   | Manual data entry + Excel reporting does not scale         |
-| Intelligence | No structured analytics or forecasting                     |
-| Risk         | High-value returns lack early-warning signals              |
-| CX           | Support agents spend time summarizing instead of resolving |
+| Area         | Root Cause                                               |
+| ------------ | -------------------------------------------------------- |
+| Data Quality | Free-text, inconsistent, multilingual return reasons     |
+| Operations   | Manual workflows and Excel reports do not scale          |
+| Intelligence | No structured analytics or forecasting                   |
+| Risk         | No early warning for high-value or defect-driven returns |
+| CX           | Agents summarize instead of resolving                    |
 
 ---
 
 ### 1.2 Problem Decomposition
 
-We split the problem into **six orthogonal sub-systems**:
+The system is decomposed into **six orthogonal subsystems**:
 
 1. **Data Ingestion**
 
-   * CSV ingestion from POS
+   * CSV ingestion (POS exports)
    * Conversational return entry
 2. **Conversation Layer**
 
    * Natural language interface
-   * Intent detection & routing
+   * Intent classification & routing
 3. **Analytics**
 
-   * Aggregations, trends, loss analysis
+   * Aggregations, trends, anomaly detection
 4. **Forecasting**
 
-   * Return volume & defect trend prediction
+   * Time-series prediction of return volume
 5. **Reporting**
 
-   * Excel / downloadable artifacts
+   * Excel-based downloadable insights
 6. **Governance**
 
    * Auditing, PII safety, hallucination prevention
@@ -67,15 +81,15 @@ We split the problem into **six orthogonal sub-systems**:
 
 **Constraints**
 
-* CSV is a hard input constraint
-* Must be auditable (finance & ops)
-* LLM output must never mutate data directly
+* CSV ingestion is mandatory
+* System must be auditable (finance & ops)
+* LLMs cannot mutate data directly
 
 **Key Trade-offs**
 
-* SQLite/Postgres initially → cloud DB later
+* SQLite initially → Postgres later
 * Deterministic tools over LLM autonomy
-* Simpler forecasting models first, not deep learning
+* Classical forecasting before deep learning
 
 ---
 
@@ -84,88 +98,92 @@ We split the problem into **six orthogonal sub-systems**:
 #### ✅ In Scope (v1)
 
 * Conversational return entry
-* CSV ingestion + RAG
+* CSV ingestion + FAISS-based RAG
 * Aggregated analytics
-* One forecasting target (return volume)
+* Daily return volume forecasting
 * Excel report generation
-* Guardrails & audit logs
+* Guardrails, idempotency, audit logs
 
 #### ❌ Out of Scope (v1)
 
-* Automated refunds/payments
+* Automated refunds
 * Image/video defect inspection
-* Real-time POS integration
+* Real-time POS integrations
 * Customer-facing chatbot
 
 ---
 
-## 2. System Architecture (MCP-Style, Multi-Agent)
+## 2. System Architecture (MCP-Style, Agentic)
 
 ### 2.1 High-Level Architecture
 
 ```
-[ Web UI ]
-    |
-[ Coordinator (MCP) ]
-    |
+[ Web UI (Streamlit) ]
+          |
+[ Coordinator (FastAPI, MCP Core) ]
+          |
 ------------------------------------------------
-|           |                |                |
-Retrieval   Analytics        Forecasting       Report
-Agent       Agent            Agent             Agent
+|            |              |                |
+Retrieval    Analytics       Forecasting       Report
+Agent        Agent           Agent             Agent
 (read/write) (read-only)     (read-only)       (read-only)
-    |
+          |
 ------------------------------------------------
-| Transaction DB | Vector DB | Object Storage |
+| SQLite / Postgres | FAISS | Object Storage |
 ------------------------------------------------
 ```
 
 ---
 
-### 2.2 Component Responsibilities
-
-#### Coordinator (MCP Core)
+### 2.2 Coordinator Responsibilities (MCP Core)
 
 * Intent classification
 * Agent routing
-* State management
+* Shared state management
 * Guardrail enforcement
 * Tool invocation control
 
+**Key rule**:
+
+> Agents never talk to infrastructure directly — only through coordinator-approved tools.
+
+---
+
+### 2.3 Agent Responsibilities
+
 #### Retrieval Agent (Read / Write)
 
-* CSV ingestion & indexing
+* CSV ingestion
 * Return insertion
-* Deduplication checks
-* Post-insert confirmation
+* Idempotency & deduplication
+* FAISS indexing trigger
 
 #### Analytics Agent (Read-Only)
 
-* Aggregations
-* Trend detection
-* Root-cause insights
+* Aggregations & trends
+* Store / product-level insights
 
 #### Forecasting Agent (Read-Only)
 
 * Time-series modeling
-* Prediction generation
 * Confidence intervals
+* Forecast explanation
 
 #### Report Agent (Read-Only)
 
 * Excel generation
-* Summary + findings
+* Insight summaries
 
 ---
 
-### 2.3 Tool / Function Contracts (Pseudocode)
+### 2.4 Tool Contracts (Pseudocode)
 
 ```python
 insert_return(
   product_name: str,
-  store: str,
-  purchase_date: date,
-  price_paid: float,
-  discount_pct: float,
+  store_name: str,
+  date: date,
+  cost: float,
   reason: str
 ) -> ReturnRecord
 ```
@@ -180,68 +198,54 @@ query_returns(
 
 ```python
 forecast_returns(
-  target: str,
-  horizon_days: int,
-  granularity: str
+  horizon_days: int
 ) -> ForecastResult
 ```
 
 ---
 
-### 2.4 Message Routing & Guardrails
+### 2.5 Guardrails & Safety
 
-| Risk                | Prevention Strategy         |
-| ------------------- | --------------------------- |
-| Duplicate returns   | Hash-based idempotency key  |
-| Hallucinated insert | DB confirmation required    |
-| Prompt injection    | CSV is retrieval-only       |
-| PII leakage         | Field-level allowlist       |
-| Unauthorized writes | Coordinator-only tool calls |
-
----
-
-### 2.5 RAG Technique Used
-
-**Hybrid RAG**
-
-* Semantic retrieval (vector DB)
-* Structured filtering (metadata)
-
-**Context Constraints**
-
-* Max N chunks
-* Read-only context for analytics/forecasting
-* Versioned CSV embeddings
+| Risk                | Prevention                        |
+| ------------------- | --------------------------------- |
+| Duplicate returns   | SHA-256 idempotency key           |
+| Hallucinated writes | DB confirmation required          |
+| Prompt injection    | CSV is retrieval-only             |
+| PII leakage         | Field-level allowlist + redaction |
+| Unauthorized writes | Coordinator-only tool calls       |
 
 ---
 
-## 3. Data Architecture & Knowledge Design
+## 3. Data Architecture & RAG Design
+
+---
 
 ### 3.1 Storage Layers
 
 | Layer          | Purpose            |
 | -------------- | ------------------ |
 | Transaction DB | Source of truth    |
-| Vector Store   | Semantic reasoning |
-| Object Storage | CSVs, reports      |
+| FAISS          | Semantic retrieval |
+| Object Storage | CSVs & reports     |
 
 ---
 
-### 3.2 Transactional Schema (High Level)
+### 3.2 Transaction Schema (Implemented)
 
 ```sql
 returns(
-  return_id UUID PK,
+  id UUID PRIMARY KEY,
+  idempotency_key TEXT UNIQUE,
+  order_id TEXT,
+  product TEXT,
   product_name TEXT,
   category TEXT,
-  store TEXT,
-  country TEXT,
-  purchase_date DATE,
-  return_date DATE,
-  price_paid FLOAT,
-  discount_pct FLOAT,
+  return_reason TEXT,
   normalized_reason TEXT,
-  raw_reason TEXT,
+  cost INTEGER,
+  approved_flag BOOLEAN,
+  store_name TEXT,
+  date TIMESTAMP,
   created_at TIMESTAMP
 )
 ```
@@ -250,210 +254,161 @@ returns(
 
 ### 3.3 RAG Indexing Strategy
 
-* **Chunking**: 300–500 tokens
+* **Chunk unit**: normalized return reason
+* **Embedding model**: `all-MiniLM-L6-v2`
 * **Metadata**:
 
   * product
   * store
   * category
-  * date range
-* **Filtering**:
+  * date
+* **Persistence**: FAISS saved to disk
+* **Execution**: one-time batch job (`rag-indexer`)
 
-  * Time-based
-  * Product-based
-* **Versioning**:
-
-  * CSV checksum
-  * Re-index on change
+> Indexing is **explicit**, not automatic, to avoid data corruption.
 
 ---
 
 ### 3.4 Data Quality Rules
 
-| Rule              | Enforcement                  |
-| ----------------- | ---------------------------- |
-| Required fields   | Schema validation            |
-| Normalized reason | LLM + taxonomy               |
-| Deduplication     | Hash(product + date + store) |
-| Language          | Auto-translation             |
+| Rule              | Enforcement           |
+| ----------------- | --------------------- |
+| Required fields   | Schema validation     |
+| Normalized reason | Deterministic mapping |
+| Deduplication     | Idempotency key       |
+| Language          | Future extension      |
 
 ---
 
-## 4. Analytics & Forecasting Design
+## 4. Analytics & Forecasting
 
 ---
 
-### 4.1 Analytics Problems Solved
+### 4.1 Analytics Capabilities
 
-* Return volume trends
+* Daily / weekly return trends
 * Defect-driven returns
-* Financial loss estimation
+* Financial exposure estimation
 * Store-level anomalies
 
 ---
 
-### 4.2 Forecasting Target (Chosen)
+### 4.2 Forecasting Target
 
-**Target**: Daily return volume
-**Horizon**: 30 days
-**Granularity**: Daily
-**Metric**: MAE, MAPE
+| Parameter   | Value               |
+| ----------- | ------------------- |
+| Target      | Daily return volume |
+| Horizon     | 30 days             |
+| Granularity | Daily               |
+| Metrics     | MAE, MAPE           |
 
 ---
 
-### 4.3 Model Choice & Justification
+### 4.3 Model Choice
 
-| Model        | Why                     |
-| ------------ | ----------------------- |
-| Prophet      | Seasonality, robustness |
-| ARIMA        | Simple baseline         |
-| Rolling mean | Fallback                |
+| Model        | Why                      |
+| ------------ | ------------------------ |
+| Prophet      | Seasonality + robustness |
+| Rolling mean | Baseline fallback        |
 
 **Why not deep learning?**
 
-* Limited historical data
+* Limited data
 * Interpretability required
 * Faster iteration
 
 ---
 
-### 4.4 Feature Engineering
+### 4.4 Forecast Output
 
-* Lag features (t-1, t-7)
-* Rolling averages
-* Promo flags
-* Holiday indicators
-
----
-
-### 4.5 Insight Surfacing
-
-* Inline chat explanations
-* Downloadable Excel
-* Trend annotations
+* Point estimate
+* Confidence intervals
+* Inline explanation in chat
+* Optional Excel export
 
 ---
 
-## 5. Deployment Architecture & Reliability
+## 5. Deployment & Reliability
 
 ---
 
-### 5.1 Services
+### 5.1 Dockerized Services
 
-* Web UI (Streamlit / Next.js)
-* Coordinator API (FastAPI)
-* Agents (Python services)
-* PostgreSQL
-* Vector DB (FAISS / Pinecone)
-* Object Storage (S3/GCS)
-* Background workers
+| Service       | Purpose                  |
+| ------------- | ------------------------ |
+| `api`         | FastAPI + coordinator    |
+| `ui`          | Streamlit UI             |
+| `rag-indexer` | One-time CSV → FAISS job |
 
 ---
 
 ### 5.2 Observability
 
-| Area     | Tool               |
-| -------- | ------------------ |
-| Logs     | Structured JSON    |
-| Metrics  | Prometheus         |
-| Traces   | OpenTelemetry      |
-| LLM Cost | Token accounting   |
-| Audits   | Prompt + tool logs |
+| Area   | Approach              |
+| ------ | --------------------- |
+| Logs   | Structured logging    |
+| Traces | Request-level tracing |
+| Audits | Tool + prompt logs    |
+| Costs  | Token accounting      |
 
 ---
 
 ### 5.3 Reliability Patterns
 
 * Idempotent writes
-* Retries with backoff
-* Rate limiting
-* Circuit breakers
-* Graceful degradation (no forecast → analytics only)
+* Safe retries
+* Graceful degradation
+* Explicit batch indexing
 
 ---
 
 ### 5.4 Security
 
-* Secrets via vault
-* At-rest & in-transit encryption
-* Data retention policy
+* Encrypted secrets
+* No direct LLM writes
 * PII redaction
 * Role-based agent access
 
 ---
 
-## Section B — AI Agent Coding (RAG + Forecasting)
+## Section B — Agentic Implementation
 
 ---
 
-## 1. MCP-Style 3-Agent System
-
-### Agents Implemented
+### Implemented Agents
 
 1. **Retrieval Agent**
 
    * CSV ingestion
-   * Vector indexing
-   * Return insertion
-2. **Report Agent**
+   * DB writes
+   * FAISS indexing
+2. **Forecasting Agent**
 
-   * Natural-language insights
-   * Excel generation
-3. **Forecasting Agent**
+   * Time-series prediction
+3. **Report Agent**
 
-   * Daily return volume prediction
-
----
-
-## 2. Conversation Rules (README)
-
-* The coordinator decides the agent
-* Agents cannot talk to DB directly
-* All writes require confirmation
-* Forecasts are probabilistic, not facts
+   * Excel insights
 
 ---
 
-## 3. Forecasting Agent (README Section)
+### Conversation Rules
 
-### Definition
-
-* **Target**: Daily return count
-* **Horizon**: 30 days
-* **Metric**: MAE + MAPE
-
-### Model
-
-* Prophet with weekly seasonality
-* Rolling baseline for sanity check
-
-### Evaluation
-
-* Backtesting on last 14 days
-* Error trend monitoring
+* Coordinator decides routing
+* Agents are deterministic
+* Writes require confirmation
+* Forecasts are probabilistic
 
 ---
 
-## 4. Live Demo
-
-**UI**: GPT-like chat interface
-**Backend**: FastAPI + Python agents
-**Output**:
-
-* Chat insights
-* Excel download links
-* Forecast charts
-
----
-
-## 5. AI Usage Disclosure
+## AI Usage Disclosure
 
 > AI tools (ChatGPT) were used for:
-
-* Drafting architecture diagrams
-* Generating boilerplate agent code
-* Reviewing forecasting model choices
-  All system design, trade-offs, and validation logic were reviewed and finalized manually.
+>
+> * Architecture drafting
+> * Boilerplate generation
+> * Design review
+>
+> All system decisions, constraints, and validations were manually verified.
 
 ---
 

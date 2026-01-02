@@ -2,7 +2,7 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# System deps (Prophet needs these)
+# System dependencies (Prophet needs these)
 RUN apt-get update && apt-get install -y \
     build-essential \
     gcc \
