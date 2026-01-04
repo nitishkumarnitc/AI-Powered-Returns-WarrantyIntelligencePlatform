@@ -9,79 +9,98 @@ SIMILARITY_WARNING_THRESHOLD = 0.85
 
 
 class RetrievalAgent:
+    """
+    Handles return creation with:
+    - semantic similarity warnings
+    - idempotent insertion
+    - post-commit indexing
+    """
+
+    REQUIRED_FIELDS = {
+        "order_id",
+        "product_name",
+        "category",
+        "store_name",
+        "cost",
+        "normalized_reason",
+        "date",
+    }
+
     def __init__(self):
         self.repo = ReturnRepository()
         self.indexer = RAGIndexer()
         self.retriever = RAGRetriever()
 
-    def handle(self, prompt: str):
-        # 🔹 simulated extracted payload (later comes from UI / API)
-        raw_payload = {
-            "order_id": "1001",
-            "product": "Headphones",
-            "product_name": "Sony WH-1000XM5",
-            "category": "Electronics",
-            "store_name": "Riverdale Outlet",
-            "cost": 128,
-            "approved_flag": False,
-            "date": None,
+    def handle(self, state: dict) -> str:
 
-            "raw_reason": encrypt(redact_pii("USB port not working")),
-            "normalized_reason": "hardware_port_failure",
+        draft = state.get("draft") or {}
+        extracted = state.get("extracted") or {}
+
+        # Merge extracted fields
+        draft.update(extracted)
+        state["draft"] = draft
+
+        missing = self.REQUIRED_FIELDS - draft.keys()
+
+        # ---- Phase 1: Ask questions ----
+        if missing:
+            if "product_name" not in draft:
+                return "Sure 🙂 Please tell me which item you’d like to return and why."
+            if "cost" not in draft:
+                return "Got it. Can you also tell me how much you bought it for?"
+            if "date" not in draft:
+                return "Thanks. When was the item purchased?"
+            return f"I still need: {', '.join(missing)}"
+
+        # ---- Phase 2: Commit ----
+        payload = {
+            "product_name": draft["product_name"],
+            "store_name": draft["store_name"],
+            "normalized_reason": draft["normalized_reason"],
+            "return_reason": encrypt(
+                redact_pii(draft.get("raw_reason", draft["normalized_reason"]))
+            ),
+            "cost": draft["cost"],
+            "date": draft["date"],
         }
 
-        raw_payload["idempotency_key"] = generate_idempotency_key(raw_payload)
+        payload["idempotency_key"] = generate_idempotency_key(payload)
 
-        # 🔍 Semantic check (safe even if vectorstore missing)
-        similar = self.retriever.search_with_scores(
-            raw_payload["normalized_reason"]
-        )
-
-        if not similar:
-            return "No relevant historical context found. Showing summary instead."
-
-        warnings = [
-            {
-                "return_id": doc.metadata.get("return_id"),
-                "score": score,
-            }
-            for doc, score in similar
-            if score >= SIMILARITY_WARNING_THRESHOLD
-        ]
-
-        # ✅ Map payload → ORM-safe dict
-        db_payload = self._map_payload_to_return(raw_payload)
-
-        # ✅ Idempotent DB insert
-        record = self.repo.insert_idempotent(db_payload)
-
-        # 📦 Index only after commit
+        record = self.repo.insert_idempotent(payload)
         self.indexer.index_returns([record])
 
-        response = (
-            f"Return recorded for {record.product_name} "
-            f"at {record.store_name} (Return ID: {record.id})"
+        # Clear draft
+        state["draft"] = {}
+
+        return (
+            f"Got it. I have inserted a new item for refund which is "
+            f"{record.product_name}, purchased at {record.store_name} "
+            f"at {record.cost} because {draft['normalized_reason'].replace('_', ' ')}. "
+            "Is there anything else I can help you with? Have a great day! 😊"
         )
+    # Internal helpers
+    # -------------------------
+    def _check_similarity(self, draft: dict):
+        similar = self.retriever.search_with_scores(
+            draft["normalized_reason"]
+        )
+        return [
+            {"return_id": d.metadata.get("return_id"), "score": s}
+            for d, s in similar
+            if s >= SIMILARITY_WARNING_THRESHOLD
+        ]
 
-        if warnings:
-            response += (
-                f"\n⚠️ {len(warnings)} similar return(s) detected. "
-                "Possible recurring defect."
-            )
-
-        return response
-
-    def _map_payload_to_return(self, payload: dict) -> dict:
-        return {
-            "idempotency_key": payload["idempotency_key"],
-            "order_id": payload["order_id"],
-            "product": payload["product"],
-            "product_name": payload["product_name"],
-            "category": payload["category"],
-            "return_reason": payload["raw_reason"],
-            "normalized_reason": payload.get("normalized_reason"),
-            "cost": payload["cost"],
-            "approved_flag": payload.get("approved_flag", False),
-            "store_name": payload["store_name"],
-            "date": payload.get("date"),
+    def _commit_return(self, draft: dict):
+        # 🔐 Encrypt only at persistence boundary
+        payload = {
+            **draft,
+            "return_reason": encrypt(
+                redact_pii(draft.get("raw_reason", ""))
+            ),
         }
+        payload["idempotency_key"] = generate_idempotency_key(payload)
+
+        record = self.repo.insert_idempotent(payload)
+        if record:
+            self.indexer.index_returns([record])
+        return record
